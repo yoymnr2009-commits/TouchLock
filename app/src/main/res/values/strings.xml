@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">נעילת מגע</string>
+    <string name="service_desc">מוסיף כפתור נעילת מגע בסרגל הניווט. השירות רק מציג שכבה שחוסמת מגע ואינו קורא תוכן מהמסך.</string>
+</resources>
