@@ -3,11 +3,14 @@ package com.yok.touchlock
 import android.accessibilityservice.AccessibilityButtonController
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -17,6 +20,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
+import kotlin.math.abs
 
 class TouchLockService : AccessibilityService() {
 
@@ -31,6 +35,14 @@ class TouchLockService : AccessibilityService() {
     private val unlockRunnable = Runnable { unlock() }
     private val hideRunnable = Runnable { panel?.visibility = View.GONE }
 
+    private var btn: FrameLayout? = null
+    private var btnIcon: ImageView? = null
+    private var btnLp: WindowManager.LayoutParams? = null
+    private var downX = 0f
+    private var downY = 0f
+    private val prefsListener =
+        SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> updateButton() }
+
     private val accent = 0xFF3E91FF.toInt()
     private val chipOff = 0x33FFFFFF
 
@@ -44,6 +56,14 @@ class TouchLockService : AccessibilityService() {
                 }
             }
         )
+        getSharedPreferences("touchlock", MODE_PRIVATE)
+            .registerOnSharedPreferenceChangeListener(prefsListener)
+        createButton()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        updateButton()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
@@ -51,12 +71,108 @@ class TouchLockService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         unlock()
+        removeButton()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         unlock()
+        removeButton()
         super.onDestroy()
+    }
+
+    // ---------- כפתור הנעילה הצף בסרגל הניווט ----------
+
+    private fun navBarHeight(): Int {
+        val id = resources.getIdentifier("navigation_bar_height", "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id)
+        else (48 * resources.displayMetrics.density).toInt()
+    }
+
+    private fun createButton() {
+        if (btn != null) return
+        val frame = FrameLayout(this)
+        val icon = ImageView(this)
+        icon.setImageResource(R.drawable.ic_lock)
+        frame.addView(icon, FrameLayout.LayoutParams(10, 10, Gravity.CENTER))
+        frame.setOnTouchListener { v, e -> onButtonTouch(v, e) }
+
+        val p = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        )
+        p.gravity = Gravity.BOTTOM or Gravity.LEFT
+        try {
+            wm?.addView(frame, p)
+            btn = frame
+            btnIcon = icon
+            btnLp = p
+            updateButton()
+        } catch (e: Exception) {
+            btn = null
+        }
+    }
+
+    private fun updateButton() {
+        val v = btn ?: return
+        val icon = btnIcon ?: return
+        val p = btnLp ?: return
+        val d = resources.displayMetrics.density
+
+        v.visibility = if (Prefs.btnEnabled(this)) View.VISIBLE else View.GONE
+
+        val size = (Prefs.btnSize(this) * d).toInt()
+        icon.layoutParams = FrameLayout.LayoutParams(size, size, Gravity.CENTER)
+        icon.setColorFilter(if (Prefs.btnColor(this) == 0) 0xFFFFFFFF.toInt() else 0xFF000000.toInt())
+        icon.alpha = 0.9f
+
+        val w = size + (28 * d).toInt()
+        p.width = w
+        p.height = navBarHeight()
+        val screenW = resources.displayMetrics.widthPixels
+        p.x = (screenW * Prefs.btnX(this) / 100f - w / 2f).toInt()
+        p.y = (Prefs.btnY(this) * d).toInt()
+        try { wm?.updateViewLayout(v, p) } catch (_: Exception) {}
+    }
+
+    private fun onButtonTouch(v: View, e: MotionEvent): Boolean {
+        val d = resources.displayMetrics.density
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.rawX
+                downY = e.rawY
+                v.alpha = 0.5f
+            }
+            MotionEvent.ACTION_UP -> {
+                v.alpha = 1f
+                val dy = downY - e.rawY
+                val dx = abs(e.rawX - downX)
+                val mode = Prefs.mode(this)
+                val isSwipe = dy > 36 * d && dy > dx
+                val isTap = abs(dy) < 12 * d && dx < 12 * d
+                if ((isSwipe && mode != 0) || (isTap && mode != 1)) {
+                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    lock()
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> v.alpha = 1f
+        }
+        return true
+    }
+
+    private fun removeButton() {
+        getSharedPreferences("touchlock", MODE_PRIVATE)
+            .unregisterOnSharedPreferenceChangeListener(prefsListener)
+        btn?.let { try { wm?.removeView(it) } catch (_: Exception) {} }
+        btn = null
+        btnIcon = null
+        btnLp = null
     }
 
     // ---------- נעילה / פתיחה ----------
